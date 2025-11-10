@@ -1,0 +1,254 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'CloudFormation template for simple VPC architecture with EC2, RDS (2-AZ HA), and S3.'
+
+Parameters:
+  KeyName:
+    Description: Name of an existing EC2 KeyPair to enable SSH access to the instance.
+    Type: AWS::EC2::KeyPair::KeyName
+    AllowedPattern: "[a-zA-Z0-9-]+"
+    ConstraintDescription: Must be the name of an existing EC2 KeyPair.
+
+  EnvironmentType:
+    Description: Environment type for resource naming (e.g., dev or prod).
+    Type: String
+    Default: prod
+    AllowedValues:
+      - dev
+      - prod
+    ConstraintDescription: Must be one of 'dev' or 'prod'.
+
+  DBName:
+    Description: The name of the database to create.
+    Type: String
+    Default: mydatabase
+    MinLength: 1
+    MaxLength: 64
+    AllowedPattern: "[a-zA-Z0-9]+"
+
+  DBUser:
+    Description: The database master user name (set to 'beth' as requested).
+    Type: String
+    Default: beth
+    MinLength: 1
+    MaxLength: 16
+    AllowedPattern: "[a-zA-Z][a-zA-Z0-9]*"
+
+  DBPassword:
+    Description: The database master user password.
+    Type: String
+    Default: dbpassword123
+    MinLength: 8
+    MaxLength: 41
+    NoEcho: true
+    
+  InstanceTypeParameter: 
+    Description: Enter either of the following instance Type
+    Type: String
+    AllowedValues: 
+      - t2.nano
+      - t2.micro
+      - t3.micro
+      - t2.large
+      - t2.medium
+    Default: t3.micro
+
+Mappings:
+  AWSRegionToAMI:
+    ap-northeast-1:
+      AMIID: ami-0027f8841a54b35e2
+    us-east-1:
+      AMIID: ami-0261755ee60670f5e
+    us-west-2:
+      AMIID: ami-0be58d4a66e74f358
+    eu-central-1:
+      AMIID: ami-03f4878b4a8349258
+
+Resources:
+  bethVPC:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.0.0.0/16
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-VPC"
+        - Key: CreatedBy
+          Value: !Ref DBUser
+        - Key: Environment
+          Value: !Ref EnvironmentType
+
+  bethIGW:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-IGW"
+
+  bethVPCGatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref bethVPC
+      InternetGatewayId: !Ref bethIGW
+
+
+  bethPublicSubnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref bethVPC
+      CidrBlock: 10.0.1.0/24
+      AvailabilityZone: !Select [0, !GetAZs ""] 
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-PublicSubnet"
+
+  
+  bethPrivateSubnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref bethVPC
+      CidrBlock: 10.0.2.0/24
+      AvailabilityZone: !Select [0, !GetAZs ""] 
+      MapPublicIpOnLaunch: false
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-PrivateSubnet-AZ1"
+
+ 
+  bethPrivateSubnet2:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref bethVPC
+      CidrBlock: 10.0.3.0/24 
+      AvailabilityZone: !Select [1, !GetAZs ""] 
+      MapPublicIpOnLaunch: false
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-PrivateSubnet-AZ2"
+
+  bethPublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref bethVPC 
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-Public-RT"
+
+  bethPublicRoute:
+    Type: AWS::EC2::Route
+    DependsOn: bethVPCGatewayAttachment
+    Properties:
+      RouteTableId: !Ref bethPublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref bethIGW
+
+  bethSubnetRouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      RouteTableId: !Ref bethPublicRouteTable
+      SubnetId: !Ref bethPublicSubnet
+
+  
+  bethSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      VpcId: !Ref bethVPC
+      GroupDescription: Allow SSH and HTTP access
+      SecurityGroupIngress: 
+        - IpProtocol: tcp
+          FromPort: 22
+          ToPort: 22
+          CidrIp: 0.0.0.0/0
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-EC2-SG"
+
+  DCIInstance:
+    Type: AWS::EC2::Instance
+    Properties:
+      InstanceType: !Ref InstanceTypeParameter
+      ImageId: ami-06d455b8b50b0de4d
+      KeyName: !Ref KeyName
+      SubnetId: !Ref bethPublicSubnet
+      SecurityGroupIds:
+      - !Ref bethSecurityGroup
+      UserData:
+        !Base64 |
+          #!/bin/bash
+          mkdir -p /beth
+          echo"Welcome to EC2 Instance created by Beth"   
+
+  
+  DBSubnetGroup:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupDescription: Subnets for RDS instance (2 AZs)
+      SubnetIds:
+        - !Ref bethPrivateSubnet
+        - !Ref bethPrivateSubnet2 
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-DBSubnetGroup"
+
+  DBSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Access to RDS from EC2 instance only
+      VpcId: !Ref bethVPC
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: '3306' 
+          ToPort: '3306'
+          SourceSecurityGroupId: !Ref bethSecurityGroup
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-DB-SG"
+
+  RDSInstance:
+    Type: AWS::RDS::DBInstance
+    Properties:
+      DBName: !Ref DBName
+      Engine: mariadb
+      MasterUsername: !Ref DBUser
+      MasterUserPassword: !Ref DBPassword
+      DBInstanceClass: db.t3.micro
+      AllocatedStorage: '20'
+      DBSubnetGroupName: !Ref DBSubnetGroup
+      VPCSecurityGroups:
+        - !Ref DBSecurityGroup
+      PubliclyAccessible: false
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-Database"
+
+  
+  S3Bucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub "${AWS::StackName}-${AWS::Region}-bucket"
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-PrivateData"
+
+Outputs:
+  VPCID:
+    Description: VPC ID
+    Value: !Ref bethVPC
+
+  EC2InstanceID:
+    Description: EC2 Instance ID
+    Value: !Ref DCIInstance
+
+  EC2PublicIP:
+    Description: Public IP address of the EC2 instance
+    Value: !GetAtt DCIInstance.PublicIp
+
+  S3BucketName:
+    Description: Name of the S3 Bucket
+    Value: !Ref S3Bucket
+     
